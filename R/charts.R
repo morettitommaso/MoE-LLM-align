@@ -97,15 +97,92 @@ ggplot(df_mean, aes(
   theme_minimal()
 
 
-### plot esplorativi metriche
-hist(df$prompt_len_tokens)
-hist(df$mean_align)
-hist(df$delta_depth)
-hist(df$roughness)
-hist(df$min_layer_drop)
+### plot esplorativi per le metriche
+df_metrics <- df %>%
+  select(
+    label,
+    prompt_len_tokens,
+    mean_align,
+    delta_depth,
+    roughness,
+    min_layer_drop
+  ) %>%
+  pivot_longer(
+    cols = -label,
+    names_to = "metric",
+    values_to = "value"
+  )
+
+### Istogrammi separati per classe
+
+ggplot(df_metrics, aes(
+  x = value,
+  fill = factor(label)
+)) +
+  geom_histogram(
+    aes(y = after_stat(density)),
+    bins = 30,
+    alpha = 0.5,
+    position = "identity"
+  ) +
+  facet_wrap(~metric, scales = "free", ncol = 2) +
+  scale_fill_manual(
+    values = c("0" = "#009FB7", "1" = "#EB1191"),
+    labels = c("0" = "Class 0", "1" = "Class 1")
+  ) +
+  labs(
+    title = "Distribution of metrics by class",
+    x = "Value",
+    y = "Density",
+    fill = "Class"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+### Density plots
+
+ggplot(df_metrics, aes(
+  x = value,
+  color = factor(label),
+  fill = factor(label)
+)) +
+  geom_density(alpha = 0.2, linewidth = 1) +
+  facet_wrap(~metric, scales = "free", ncol = 2) +
+  scale_color_manual(
+    values = c("0" = "#009FB7", "1" = "#EB1191"),
+    labels = c("0" = "Class 0", "1" = "Class 1")
+  ) +
+  scale_fill_manual(
+    values = c("0" = "#009FB7", "1" = "#EB1191"),
+    labels = c("0" = "Class 0", "1" = "Class 1")
+  ) +
+  labs(
+    title = "Metric distributions by class",
+    x = "Value",
+    y = "Density",
+    color = "Class",
+    fill = "Class"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
 
 
-# Model Based CLustering
+### boxplot
 
-
-# Mixture oF experts
+ggplot(df_metrics, aes(
+  x = factor(label),
+  y = value,
+  fill = factor(label)
+)) +
+  geom_boxplot(alpha = 0.7, outlier.alpha = 0.3) +
+  facet_wrap(~metric, scales = "free", ncol = 2) +
+  scale_fill_manual(
+    values = c("0" = "#009FB7", "1" = "#EB1191")
+  ) +
+  labs(
+    title = "Metric comparison by class",
+    x = "Class",
+    y = "Value"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")

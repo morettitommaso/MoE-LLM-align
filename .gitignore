@@ -4,5 +4,5 @@ README.md
 
 report/report.pdf
 report/report.Rmd
-report/main.R
+R/main.R
 src/__init__.py
