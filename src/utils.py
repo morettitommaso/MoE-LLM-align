@@ -34,21 +34,24 @@ def extract_layer_matrix(items, model, tokenizer, max_length=256):
     
     for item in items:
         
+        # tokenizer
         enc = tokenizer(
-            item["text"], 
-            return_tensors="pt", 
-            truncation=True, 
-            max_length=max_length,
+            item["text"],
+            return_tensors="pt",
+            truncation=True,
+            max_length=max_length, # limita a 256 token
         ).to(model.device)
 
-        with torch.no_grad():
-            out = model(**enc, output_hidden_states=True)
+        with torch.no_grad(): # non voglio allenare il modello e quindi non calcolo grads
+            out = model(**enc, output_hidden_states=True) # voglio le rappresentazioni intermedie
 
-        # ultimo token per ciascun layer
         layer_vecs = [h[0, -1, :].detach().cpu().float().numpy() for h in out.hidden_states[1:]]
-        all_reps.append(np.stack(layer_vecs, axis=0))  # dim: [L, hidden_dim]
+        all_reps.append(np.stack(layer_vecs, axis=0))  # dim: [L=28, hidden_dim=1536]
+        # out.hidden_states[1:] elimina il primo embedding, mi interessano solo i transformer block
+        # h[0, -1, :] prende tutte le 1536 dimensioni (:) dell'ultimo token (-1) della sequenza del primo (0) elemento del batch
+        # prendo solo l'ultimo token perchè, grazie all'attention, contine info su tutti i token precedenti
 
-    return np.stack(all_reps, axis=0)  # dim: [N, L, hidden_dim]
+    return np.stack(all_reps, axis=0)  # dim: [N=300, L=28, hidden_dim=1536]
 
 
 def cosine_sim(a, b, eps=1e-8):
