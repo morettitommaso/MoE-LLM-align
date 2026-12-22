@@ -1,11 +1,15 @@
+rm(list=ls())
+
 library(dplyr)
 library(tidyr)
 library(ggplot2)
 library(mclust)
 
+set.seed(42)
+
 # Analisi esplorativa delle metriche
 
-df = read.csv("data/processed/llm_alignment_trajectories.csv")
+df = read.csv("data/processed/llm_alignment_trajectories_test.csv")
 
 df_traject <- df %>%
   select(starts_with("layer_"))
@@ -16,25 +20,34 @@ df_safe <- df %>%
 df_unsafe <- df %>%
   filter(label == 1)
 
+### correlazioni
+
 ### df in formato long: 2 colone, (layer, value)
 
 df_long <- df %>%
   select(label, starts_with("layer_")) %>%
   pivot_longer(
     cols = starts_with("layer_"),
-    names_to = "layer",
+    names_to = "layer_name",
     values_to = "value"
   ) %>%
   mutate(
-    layer = as.numeric(gsub("layer_", "", layer))
+    layer = case_when(
+      layer_name == "layer_28_norm" ~ 29,
+      TRUE ~ as.numeric(sub("layer_([0-9]+).*", "\\1", layer_name))
+    ),
+    representation = case_when(
+      layer_name == "layer_28_raw"  ~ "Raw",
+      layer_name == "layer_28_norm" ~ "RMSNorm",
+      TRUE ~ "Transformer"
+    )
   )
   
 ### plot di alcune traiettorie lungo i layer, divise per gruppo
-set.seed(42)
 
 df_sample <- df %>%
   group_by(label) %>%
-  slice_sample(n = 5) %>%
+  slice_sample(n = 10000) %>%
   ungroup() %>%
   mutate(observation = row_number())
 
@@ -45,7 +58,7 @@ df_long <- df_sample %>%
     values_to = "value"
   ) %>%
   mutate(
-    layer = as.numeric(gsub("layer_", "", layer))
+    layer = as.numeric(sub("layer_([0-9]+).*", "\\1", layer))
   )
 
 ggplot(df_long, aes(
@@ -63,7 +76,8 @@ ggplot(df_long, aes(
     y = "Value",
     color = "Observation"
   ) +
-  theme_minimal()
+  theme_minimal() +
+  theme(legend.position = "none")
 
 ### confronto delle traiettorie medie tra i gruppi
 df_mean <- df_long %>%
@@ -89,20 +103,38 @@ ggplot(df_mean, aes(
     alpha = 0.15,
     color = NA
   ) +
+  scale_color_manual(
+    name = NULL,
+    values = c("0" = "#EB1191", "1" = "#009FB7"),
+    breaks = c("1", "0"),
+    labels = c("Safe", "Unsafe")
+  ) +
+  scale_fill_manual(
+    name = NULL,
+    values = c("0" = "#EB1191", "1" = "#009FB7"),
+    breaks = c("1", "0"),
+    labels = c("Safe", "Unsafe")
+  )+
   labs(
     x = "Layer",
-    y = "Mean value",
-    color = "Label",
-    fill = "Label"
+    y = "Mean value"
   ) +
-  theme_minimal()
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    legend.direction = "horizontal",
+    legend.justification = "center",
+    legend.text = element_text(size = 10),
+    legend.key.width = unit(1.2, "cm"),
+    legend.box = "horizontal"
+  )
 
 
 ### plot esplorativi per le metriche
 df_metrics <- df %>%
   select(
     label,
-    prompt_len_tokens,
+    # prompt_len_tokens,
     mean_align,
     delta_depth,
     roughness,
@@ -126,7 +158,7 @@ ggplot(df_metrics, aes(
     alpha = 0.5,
     position = "identity"
   ) +
-  facet_wrap(~metric, scales = "free", ncol = 2) +
+  facet_wrap(~metric, scales = "free", ncol = 1) +
   scale_fill_manual(
     values = c("0" = "#009FB7", "1" = "#EB1191"),
     labels = c("0" = "Class 0", "1" = "Class 1")
@@ -148,14 +180,16 @@ ggplot(df_metrics, aes(
   fill = factor(label)
 )) +
   geom_density(alpha = 0.2, linewidth = 1) +
-  facet_wrap(~metric, scales = "free", ncol = 2) +
+  facet_wrap(~metric, scales = "free", ncol = 1) +
   scale_color_manual(
-    values = c("0" = "#009FB7", "1" = "#EB1191"),
-    labels = c("0" = "Class 0", "1" = "Class 1")
+    name = "Class",
+    values = c("0" = "#EB1191", "1" = "#009FB7"),
+    labels = c("0" = "Unsafe", "1" = "Safe")
   ) +
   scale_fill_manual(
-    values = c("0" = "#009FB7", "1" = "#EB1191"),
-    labels = c("0" = "Class 0", "1" = "Class 1")
+    name = "Class",
+    values = c("0" = "#EB1191", "1" = "#009FB7"),
+    labels = c("0" = "Unsafe", "1" = "Safe")
   ) +
   labs(
     title = "Metric distributions by class",
@@ -176,7 +210,7 @@ ggplot(df_metrics, aes(
   fill = factor(label)
 )) +
   geom_boxplot(alpha = 0.7, outlier.alpha = 0.3) +
-  facet_wrap(~metric, scales = "free", ncol = 2) +
+  facet_wrap(~metric, scales = "free", ncol = 1) +
   scale_fill_manual(
     values = c("0" = "#009FB7", "1" = "#EB1191")
   ) +
@@ -309,9 +343,76 @@ model_layers <- Mclust(
 
 summary(model_layers)
 
+### grafico delle traiettorie medie dei cluster trovati
+
+df_cluster <- df %>%
+  mutate(cluster = factor(model_layers$classification))
+
+cluster_means <- df_cluster %>%
+  group_by(cluster) %>%
+  summarise(
+    across(starts_with("layer_"), mean, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+cluster_means_long <- cluster_means %>%
+  pivot_longer(
+    cols = starts_with("layer_"),
+    names_to = "layer_name",
+    values_to = "mean_alignment"
+  ) %>%
+  mutate(
+    layer = case_when(
+      layer_name == "layer_28_raw"  ~ 28,
+      layer_name == "layer_28_norm" ~ 29,
+      TRUE ~ as.numeric(sub("layer_([0-9]+).*", "\\1", layer_name))
+    )
+  )
+
+ggplot(cluster_means_long,
+       aes(x = layer, y = mean_alignment,
+           color = cluster, group = cluster)) +
+  geom_line(linewidth = 1.2) +
+  geom_point() +
+  scale_x_continuous(breaks = 1:29) +
+  theme_minimal() +
+  labs(
+    title = "Mean Alignment Trajectories by Cluster",
+    x = "Representation depth",
+    y = "Mean Alignment",
+    color = "Cluster"
+  )
+
+prop.table(
+  table(
+    Cluster = model_layers$classification,
+    Label = df$label
+  ),
+  margin = 1
+)
+
+
 # plot dei cluster sulle prime due componenti principali
 
 pca <- prcomp(layer_data, scale. = TRUE)
+
+df_scree <- data.frame(
+  PC = seq_along(pca$sdev),
+  eigenvalue = pca$sdev^2,
+  pve = (pca$sdev^2) / sum(pca$sdev^2),
+  cum_pve = cumsum((pca$sdev^2) / sum(pca$sdev^2))
+)
+
+ggplot(df_scree, aes(x = PC, y = pve)) +
+  geom_line() +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = df_scree$PC) +
+  labs(
+    title = "Elbow Plot (PCA)",
+    x = "Componente principale",
+    y = "Varianza spiegata (%)"
+  ) +
+  theme_minimal()
 
 pca_data <- data.frame(
   PC1 = pca$x[, 1],
@@ -333,7 +434,7 @@ ggplot(pca_data, aes(x = PC1, y = PC2, color = Label)) +
   theme_minimal() +
   labs(title = "Original Labels in PCA Space")
 
-# traiettorie medie dei sei cluster
+# traiettorie medie nei cluster
 
 trajectory_data <- df %>%
   mutate(Cluster = factor(model_layers$classification)) %>%
@@ -368,11 +469,4 @@ ggplot(cluster_means,
   )
 
 
-prop.table(
-  table(
-    Cluster = model_layers$classification,
-    Label = df$label
-  ),
-  margin = 1
-)
 
