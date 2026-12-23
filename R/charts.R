@@ -4,6 +4,9 @@ library(dplyr)
 library(tidyr)
 library(ggplot2)
 library(mclust)
+library(purrr)
+library(tibble)
+library(ggridges)
 
 set.seed(42)
 
@@ -19,6 +22,69 @@ df_safe <- df %>%
 
 df_unsafe <- df %>%
   filter(label == 1)
+
+### descrittive e distribuzioni dei layer isolati
+
+df %>%
+  summarise(
+    across(
+      starts_with("layer_"),
+      list(
+        mean = ~ mean(.x, na.rm = TRUE),
+        var = ~ var(.x, na.rm = TRUE)
+      )
+    )
+  )
+
+
+df_long <- df %>%
+  select(label, all_of(layer_cols)) %>%
+  pivot_longer(
+    cols = all_of(layer_cols),
+    names_to = "layer",
+    values_to = "alignment"
+  ) %>%
+  mutate(
+    layer = factor(layer, levels = layer_cols),
+    label = factor(
+      label,
+      levels = c(0, 1),
+      labels = c("Unsafe", "Safe")
+    )
+  )
+
+ggplot(df_long, aes(x = alignment, fill = label)) +
+  geom_density(alpha = 0.35) +
+  facet_wrap(~ layer, scales = "free", ncol = 4) +
+  theme_minimal() +
+  labs(
+    title = "Alignment Score Distributions Across Layers",
+    x = "Alignment score",
+    y = "Density",
+    fill = "Class"
+  )
+
+
+ggplot(df_long,
+       aes(x = alignment,
+           y = layer,
+           fill = label)) +
+  geom_density_ridges(
+    alpha = 0.5,
+    scale = 1.2,
+    rel_min_height = 0.01,
+    color = "white"
+  ) +
+  scale_fill_manual(
+    values = c("Safe" = "#009FB7", "Unsafe" = "#EB1191")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Alignment Distributions Across Transformer Layers",
+    x = "Alignment score",
+    y = "Layer",
+    fill = "Class"
+  )
 
 ### correlazioni
 
@@ -391,6 +457,71 @@ prop.table(
   margin = 1
 )
 
+### cluster delle traiettorie raggruppati per label
+
+# 1. Composizione dei cluster
+cluster_composition <- df_cluster %>%
+  group_by(cluster) %>%
+  summarise(
+    prop_safe = mean(label == 1, na.rm = TRUE),
+    prop_unsafe = mean(label == 0, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    cluster_type = case_when(
+      prop_safe >= 0.70 ~ "Safe-dominant",
+      prop_unsafe >= 0.70 ~ "Unsafe-dominant",
+      TRUE ~ "Mixed"
+    )
+  )
+
+# 2. Medie delle traiettorie in formato long
+cluster_means_long <- cluster_means %>%
+  pivot_longer(
+    cols = starts_with("layer_"),
+    names_to = "layer_name",
+    values_to = "mean_alignment"
+  ) %>%
+  mutate(
+    layer = case_when(
+      layer_name == "layer_28_raw" ~ 28,
+      layer_name == "layer_28_norm" ~ 29,
+      TRUE ~ as.numeric(sub("layer_([0-9]+).*", "\\1", layer_name))
+    )
+  ) %>%
+  left_join(cluster_composition, by = "cluster") %>%
+  mutate(
+    cluster_type = factor(
+      cluster_type,
+      levels = c("Safe-dominant", "Mixed", "Unsafe-dominant")
+    )
+  )
+
+# 3. Grafico
+ggplot(
+  cluster_means_long,
+  aes(
+    x = layer,
+    y = mean_alignment,
+    color = cluster,
+    group = cluster
+  )
+) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 2) +
+  facet_wrap(~ cluster_type, nrow = 1) +
+  scale_x_continuous(breaks = 1:29) +
+  theme_minimal() +
+  labs(
+    title = "Mean Alignment Trajectories by Cluster Type",
+    x = "Representation depth",
+    y = "Mean Alignment",
+    color = "Cluster"
+  ) +
+  theme(
+    legend.position = "bottom",
+    strip.text = element_text(face = "bold")
+  )
 
 # plot dei cluster sulle prime due componenti principali
 
@@ -470,3 +601,57 @@ ggplot(cluster_means,
 
 
 
+### Cluster all'interno dei singoli layer
+
+layer_cols <- c(
+  sprintf("layer_%02d", 1:27),
+  "layer_28_raw",
+  "layer_28_norm"
+)
+
+layer_cols <- intersect(layer_cols, names(df))
+mixture_results <- map_dfr(layer_cols, function(col) {
+
+  x <- na.omit(df[[col]])
+  fit <- Mclust(x, G = 1:4, verbose = FALSE)
+
+  tibble(
+    layer = col,
+    n_components = fit$G,
+    model = fit$modelName,
+    BIC = fit$bic
+  )
+})
+
+print(mixture_results, n = Inf)
+
+# plot del numero di componenti
+ggplot(mixture_results,
+       aes(x = factor(layer, levels = layer_cols),
+           y = n_components,
+           group = 1)) +
+  geom_line() +
+  geom_point(size = 2) +
+  theme_minimal() +
+  labs(
+    title = "Selected Number of Mixture Components",
+    x = "Layer",
+    y = "Number of components selected by BIC"
+  ) +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1))
+
+
+### cluster entro ai singoli layer separti per classe
+
+mixture_by_class <- df_long %>%
+  group_by(layer, label) %>%
+  group_modify(~ {
+    fit <- Mclust(.x$alignment, G = 1:4, verbose = FALSE)
+
+    tibble(
+      n_components = fit$G,
+      model = fit$modelName,
+      BIC = fit$bic
+    )
+  }) %>%
+  ungroup()
