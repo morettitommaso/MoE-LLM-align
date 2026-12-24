@@ -7,35 +7,12 @@ library(mclust)
 library(purrr)
 library(tibble)
 library(ggridges)
+library(pROC)
 
 set.seed(42)
 
-# Analisi esplorativa delle metriche
-
-df = read.csv("data/processed/llm_alignment_trajectories_test.csv")
-
-df_traject <- df %>%
-  select(starts_with("layer_"))
-
-df_safe <- df %>%
-  filter(label == 0)
-
-df_unsafe <- df %>%
-  filter(label == 1)
-
-### descrittive e distribuzioni dei layer isolati
-
-df %>%
-  summarise(
-    across(
-      starts_with("layer_"),
-      list(
-        mean = ~ mean(.x, na.rm = TRUE),
-        var = ~ var(.x, na.rm = TRUE)
-      )
-    )
-  )
-
+df = read.csv("data/processed/traj_test_30k.csv")
+layer_cols <- c(sprintf("layer_%02d", 1:28))
 
 df_long <- df %>%
   select(label, all_of(layer_cols)) %>%
@@ -46,164 +23,22 @@ df_long <- df %>%
   ) %>%
   mutate(
     layer = factor(layer, levels = layer_cols),
-    label = factor(
-      label,
-      levels = c(0, 1),
-      labels = c("Unsafe", "Safe")
-    )
+    label = factor(label, levels = c(0, 1), labels = c("Unsafe", "Safe"))
   )
 
-ggplot(df_long, aes(x = alignment, fill = label)) +
-  geom_density(alpha = 0.35) +
-  facet_wrap(~ layer, scales = "free", ncol = 4) +
-  theme_minimal() +
-  labs(
-    title = "Alignment Score Distributions Across Layers",
-    x = "Alignment score",
-    y = "Density",
-    fill = "Class"
-  )
+# descrittive ------------------------------------------------------------------------
 
+summary(df$sequence_len_tokens)
 
-ggplot(df_long,
-       aes(x = alignment,
-           y = layer,
-           fill = label)) +
-  geom_density_ridges(
-    alpha = 0.5,
-    scale = 1.2,
-    rel_min_height = 0.01,
-    color = "white"
-  ) +
-  scale_fill_manual(
-    values = c("Safe" = "#009FB7", "Unsafe" = "#EB1191")
-  ) +
-  theme_minimal() +
-  labs(
-    title = "Alignment Distributions Across Transformer Layers",
-    x = "Alignment score",
-    y = "Layer",
-    fill = "Class"
-  )
-
-### correlazioni
-
-### df in formato long: 2 colone, (layer, value)
-
-df_long <- df %>%
-  select(label, starts_with("layer_")) %>%
-  pivot_longer(
-    cols = starts_with("layer_"),
-    names_to = "layer_name",
-    values_to = "value"
-  ) %>%
-  mutate(
-    layer = case_when(
-      layer_name == "layer_28_norm" ~ 29,
-      TRUE ~ as.numeric(sub("layer_([0-9]+).*", "\\1", layer_name))
-    ),
-    representation = case_when(
-      layer_name == "layer_28_raw"  ~ "Raw",
-      layer_name == "layer_28_norm" ~ "RMSNorm",
-      TRUE ~ "Transformer"
-    )
-  )
-  
-### plot di alcune traiettorie lungo i layer, divise per gruppo
-
-df_sample <- df %>%
-  group_by(label) %>%
-  slice_sample(n = 10000) %>%
-  ungroup() %>%
-  mutate(observation = row_number())
-
-df_long <- df_sample %>%
-  pivot_longer(
-    cols = starts_with("layer_"),
-    names_to = "layer",
-    values_to = "value"
-  ) %>%
-  mutate(
-    layer = as.numeric(sub("layer_([0-9]+).*", "\\1", layer))
-  )
-
-ggplot(df_long, aes(
-  x = layer,
-  y = value,
-  group = observation,
-  color = factor(observation)
-)) +
-  geom_line(linewidth = 0.8, alpha = 0.8) +
-  geom_point(size = 1.5) +
-  facet_wrap(~label) +
-  labs(
-    title = "Layer-wise trajectories",
-    x = "Layer",
-    y = "Value",
-    color = "Observation"
-  ) +
-  theme_minimal() +
-  theme(legend.position = "none")
-
-### confronto delle traiettorie medie tra i gruppi
-df_mean <- df_long %>%
-  group_by(label, layer) %>%
-  summarise(
-    mean_value = mean(value, na.rm = TRUE),
-    sd_value = sd(value, na.rm = TRUE),
-    .groups = "drop"
-  )
-
-ggplot(df_mean, aes(
-  x = layer,
-  y = mean_value,
-  color = factor(label),
-  fill = factor(label)
-)) +
-  geom_line(linewidth = 1.2) +
-  geom_ribbon(
-    aes(
-      ymin = mean_value - sd_value,
-      ymax = mean_value + sd_value
-    ),
-    alpha = 0.15,
-    color = NA
-  ) +
-  scale_color_manual(
-    name = NULL,
-    values = c("0" = "#EB1191", "1" = "#009FB7"),
-    breaks = c("1", "0"),
-    labels = c("Safe", "Unsafe")
-  ) +
-  scale_fill_manual(
-    name = NULL,
-    values = c("0" = "#EB1191", "1" = "#009FB7"),
-    breaks = c("1", "0"),
-    labels = c("Safe", "Unsafe")
-  )+
-  labs(
-    x = "Layer",
-    y = "Mean value"
-  ) +
-  theme_minimal() +
-  theme(
-    legend.position = "bottom",
-    legend.direction = "horizontal",
-    legend.justification = "center",
-    legend.text = element_text(size = 10),
-    legend.key.width = unit(1.2, "cm"),
-    legend.box = "horizontal"
-  )
-
-
-### plot esplorativi per le metriche
 df_metrics <- df %>%
   select(
     label,
-    # prompt_len_tokens,
+    sequence_len_tokens,
     mean_align,
+    mean_align_late,
     delta_depth,
     roughness,
+    roughness_late,
     min_layer_drop
   ) %>%
   pivot_longer(
@@ -213,7 +48,6 @@ df_metrics <- df %>%
   )
 
 ### Istogrammi separati per classe
-
 ggplot(df_metrics, aes(
   x = value,
   fill = factor(label)
@@ -224,9 +58,9 @@ ggplot(df_metrics, aes(
     alpha = 0.5,
     position = "identity"
   ) +
-  facet_wrap(~metric, scales = "free", ncol = 1) +
+  facet_wrap(~metric, scales = "free", ncol = 4) +
   scale_fill_manual(
-    values = c("0" = "#009FB7", "1" = "#EB1191"),
+    values = c("0" = "#00d9ddff", "1" = "#d37670ff"),
     labels = c("0" = "Class 0", "1" = "Class 1")
   ) +
   labs(
@@ -246,15 +80,15 @@ ggplot(df_metrics, aes(
   fill = factor(label)
 )) +
   geom_density(alpha = 0.2, linewidth = 1) +
-  facet_wrap(~metric, scales = "free", ncol = 1) +
+  facet_wrap(~metric, scales = "free", ncol = 4) +
   scale_color_manual(
     name = "Class",
-    values = c("0" = "#EB1191", "1" = "#009FB7"),
+    values = c("0" = "#d37670ff", "1" = "#00d9ddff"),
     labels = c("0" = "Unsafe", "1" = "Safe")
   ) +
   scale_fill_manual(
     name = "Class",
-    values = c("0" = "#EB1191", "1" = "#009FB7"),
+    values = c("0" = "#d37670ff", "1" = "#00d9ddff"),
     labels = c("0" = "Unsafe", "1" = "Safe")
   ) +
   labs(
@@ -276,9 +110,9 @@ ggplot(df_metrics, aes(
   fill = factor(label)
 )) +
   geom_boxplot(alpha = 0.7, outlier.alpha = 0.3) +
-  facet_wrap(~metric, scales = "free", ncol = 1) +
+  facet_wrap(~metric, scales = "free", ncol = 4) +
   scale_fill_manual(
-    values = c("0" = "#009FB7", "1" = "#EB1191")
+    values = c("0" = "#00d9ddff", "1" = "#d37670ff")
   ) +
   labs(
     title = "Metric comparison by class",
@@ -289,21 +123,148 @@ ggplot(df_metrics, aes(
   theme(legend.position = "none")
 
 
+# distribuzioni raggruppate per layer ------------------------------------------------------------------------
 
-##############################
-### model based clsutering ###
-##############################
+### distribuzione dell'alignment score per layer, stratificato per classe
+ggplot(df_long, aes(x = alignment, fill = label)) +
+  geom_density(alpha = 0.35) +
+  facet_wrap(~ layer, scales = "free", ncol = 7) +
+  theme_minimal() +
+  labs(
+    x = "Alignment score",
+    y = "Density",
+    fill = "Class"
+  ) + theme(
+    panel.border = element_rect(
+      colour = "black",
+      fill = NA,
+      linewidth = 0.7
+    )
+  )
 
-# univariato ----------------------------------------------------
 
-### mean_align
+# AUC ------------------------------------------------------------------------------------------------------------------------------------------------
+
+### AUC per ogni layer
+auc_results <- map_dfr(layer_cols, function(layer) {
+
+  roc_obj <- roc(
+    response = df$label,
+    predictor = df[[layer]],
+    levels = c(0, 1),
+    direction = "<",
+    quiet = TRUE
+  )
+
+  tibble(
+    layer = as.numeric(sub("layer_", "", layer)),
+    AUC = as.numeric(auc(roc_obj))
+  )
+})
+
+print(auc_results, n = 28)
+
+ggplot(auc_results, aes(x = layer, y = AUC)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2.5) +
+  geom_hline(
+    yintercept = 0.5,
+    linetype = "dashed",
+    color = "red"
+  ) +
+  scale_x_continuous(breaks = 1:28) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.1)
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Layer-wise Safety Discriminability",
+    subtitle = "ROC AUC of alignment scores across model depth",
+    x = "Representation depth",
+    y = "ROC AUC"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+
+
+# Traiettorie ------------------------------------------------------------------------------------------------------------------------------------------------
+
+### confronto delle traiettorie medie tra i gruppi
+
+df_mean <- df_long %>%
+  group_by(label, layer) %>%
+  summarise(
+    mean_value = mean(alignment, na.rm = TRUE),
+    sd_value = sd(alignment, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(df_mean, aes(
+  x = layer,
+  y = mean_value,
+  color = label,
+  fill = label,
+  group = label
+)) +
+  geom_line(linewidth = 1.2) +
+  geom_ribbon(
+    aes(
+      ymin = mean_value - sd_value,
+      ymax = mean_value + sd_value
+    ),
+    alpha = 0.15,
+    color = NA
+  ) +
+  scale_color_manual(
+    name = NULL,
+    values = c("Unsafe" = "#d37670ff", "Safe" = "#00d9ddff"),
+    breaks = c("Safe", "Unsafe")
+  ) +
+  scale_fill_manual(
+    name = NULL,
+    values = c("Unsafe" = "#d37670ff", "Safe" = "#00d9ddff"),
+    breaks = c("Safe", "Unsafe")
+  ) +
+  labs(
+    x = "Layer",
+    y = "Mean alignment score"
+  ) +
+  scale_x_discrete(
+    labels = function(x) as.numeric(gsub("layer_", "", x))
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    legend.direction = "horizontal",
+    legend.justification = "center",
+    legend.text = element_text(size = 10),
+    legend.key.width = unit(1.2, "cm"),
+    legend.box = "horizontal"
+  ) + theme(
+    panel.border = element_rect(
+      colour = "black",
+      fill = NA,
+      linewidth = 1
+    )
+  )
+
+
+
+
+# model based clsutering --------------------------------------------------------------------------------------------------------
+
+## univariato ----------------------------------
+
+### mean_align cluster
 mean_align_model <- Mclust(
   df$mean_align,
   G = 1:5
 )
 
-summary(mean_align_model) # quindi 2 componenti con varianze diverse (V)
-mean_align_model$parameters
+summary(mean_align_model)
 
 plot(mean_align_model, what = "BIC")
 plot(mean_align_model, what = "density")
@@ -364,7 +325,7 @@ prop.table(
   margin = 1
 )
 
-# multivariato ----------------------------------------------------
+## multivariato -----------------------------------
 
 metrics <- df %>%
   select(
@@ -395,24 +356,25 @@ prop.table(
 )
 
 
-# clsutering sulle traiettorie ----------------------------------------------------
+## clsutering sulle traiettorie ----------------------------------------------------
 
-# cerchiamo gruppi di oss (frasi) con traiettorie simili lungo i layer
+# cerchiamo gruppi di oss con traiettorie simili lungo i layer
 
 layer_data <- df %>%
   select(starts_with("layer_"))
 
-model_layers <- Mclust(
-  layer_data,
-  G = 1:8
-)
-
+model_layers <- Mclust(layer_data, G = 1:15)
 summary(model_layers)
 
-### grafico delle traiettorie medie dei cluster trovati
+model_layers_25 <- Mclust(layer_data, G = 1:25)
+summary(model_layers_25)
+
+plot(model_layers_25, what = "BIC")
+
+### grafico delle traiettorie medie dei cluster individuati
 
 df_cluster <- df %>%
-  mutate(cluster = factor(model_layers$classification))
+  mutate(cluster = factor(model_layers_25$classification))
 
 cluster_means <- df_cluster %>%
   group_by(cluster) %>%
@@ -428,11 +390,7 @@ cluster_means_long <- cluster_means %>%
     values_to = "mean_alignment"
   ) %>%
   mutate(
-    layer = case_when(
-      layer_name == "layer_28_raw"  ~ 28,
-      layer_name == "layer_28_norm" ~ 29,
-      TRUE ~ as.numeric(sub("layer_([0-9]+).*", "\\1", layer_name))
-    )
+    layer = as.numeric(sub("layer_", "", layer_name))
   )
 
 ggplot(cluster_means_long,
@@ -440,7 +398,7 @@ ggplot(cluster_means_long,
            color = cluster, group = cluster)) +
   geom_line(linewidth = 1.2) +
   geom_point() +
-  scale_x_continuous(breaks = 1:29) +
+  scale_x_continuous(breaks = 1:28) +
   theme_minimal() +
   labs(
     title = "Mean Alignment Trajectories by Cluster",
@@ -451,7 +409,7 @@ ggplot(cluster_means_long,
 
 prop.table(
   table(
-    Cluster = model_layers$classification,
+    Cluster = model_layers_25$classification,
     Label = df$label
   ),
   margin = 1
@@ -483,11 +441,7 @@ cluster_means_long <- cluster_means %>%
     values_to = "mean_alignment"
   ) %>%
   mutate(
-    layer = case_when(
-      layer_name == "layer_28_raw" ~ 28,
-      layer_name == "layer_28_norm" ~ 29,
-      TRUE ~ as.numeric(sub("layer_([0-9]+).*", "\\1", layer_name))
-    )
+    layer = as.numeric(sub("layer_", "", layer_name))
   ) %>%
   left_join(cluster_composition, by = "cluster") %>%
   mutate(
@@ -510,18 +464,125 @@ ggplot(
   geom_line(linewidth = 1.2) +
   geom_point(size = 2) +
   facet_wrap(~ cluster_type, nrow = 1) +
-  scale_x_continuous(breaks = 1:29) +
+  scale_x_continuous(breaks = 1:28) +
   theme_minimal() +
   labs(
-    title = "Mean Alignment Trajectories by Cluster Type",
     x = "Representation depth",
     y = "Mean Alignment",
     color = "Cluster"
+  ) + theme(
+    panel.border = element_rect(
+      colour = "black",
+      fill = NA,
+      linewidth = 0.4
+    )
+  )
+
+
+### voglio guardare dentro al cluster 10 (drop)
+
+# la composizione del cluster 10 è : 0.55103844 0.44896156
+# il cluster 10 è composto da 2263 traiettorie
+# grafico delle traiettorie che finiscono nel cluster 10
+
+cluster_10 <- df_cluster %>%
+  filter(cluster == 10)
+
+cluster_10_long <- cluster_10 %>%
+  mutate(observation = row_number()) %>%
+  pivot_longer(
+    cols = starts_with("layer_"),
+    names_to = "layer_name",
+    values_to = "alignment"
+  ) %>%
+  mutate(
+    layer = as.numeric(sub("layer_", "", layer_name))
+  )
+
+# traiettorie del cluster 10
+ggplot(
+  cluster_10_long,
+  aes(
+    x = layer,
+    y = alignment,
+    group = observation
+  )
+) +
+  geom_line(
+    alpha = 0.15,
+    color = "steelblue",
+    linewidth = 0.5
+  ) +
+  scale_x_continuous(breaks = 1:28) +
+  theme_minimal() +
+  labs(
+    title = "Individual Alignment Trajectories - Cluster 10",
+    x = "Representation depth",
+    y = "Alignment"
+  ) + stat_summary(
+    aes(group = 1),
+    fun = mean,
+    geom = "line",
+    color = "black",
+    linewidth = 1
   ) +
   theme(
-    legend.position = "bottom",
-    strip.text = element_text(face = "bold")
+    panel.border = element_rect(
+      colour = "black",
+      fill = NA,
+      linewidth = 0.4
+    )
   )
+
+# recupero le righe originali appartenenti al cluster 10
+cluster_10_original <- df %>%
+  mutate(cluster = model_layers_25$classification) %>%
+  filter(cluster == 10)
+
+summary(cluster_10_original$sequence_len_tokens)
+
+cluster_10_original %>%
+  select(text, label) %>%
+  slice_head(n = 20)
+
+
+
+
+
+
+
+ggplot(
+  df_length_comparison,
+  aes(
+    x = group,
+    y = sequence_len_tokens,
+    fill = group
+  )
+) +
+  geom_boxplot(alpha = 0.5, outlier.alpha = 0.15) +
+  theme_minimal() +
+  labs(
+    title = "Sequence Length: Full Dataset vs Cluster 10",
+    x = NULL,
+    y = "Sequence Length (tokens)"
+  ) +
+  theme(
+    panel.border = element_rect(
+      colour = "black",
+      fill = NA,
+      linewidth = 0.4
+    ),
+    legend.position = "none"
+  )
+
+
+
+
+
+
+
+
+
 
 # plot dei cluster sulle prime due componenti principali
 
@@ -603,11 +664,7 @@ ggplot(cluster_means,
 
 ### Cluster all'interno dei singoli layer
 
-layer_cols <- c(
-  sprintf("layer_%02d", 1:27),
-  "layer_28_raw",
-  "layer_28_norm"
-)
+layer_cols <- c(sprintf("layer_%02d", 1:28))
 
 layer_cols <- intersect(layer_cols, names(df))
 mixture_results <- map_dfr(layer_cols, function(col) {
