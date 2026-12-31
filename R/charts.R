@@ -11,8 +11,12 @@ library(pROC)
 
 set.seed(42)
 
-df = read.csv("data/processed/traj_test_30k.csv")
+df = read.csv("data/processed/traj_diffmeans_30k.csv")
+
 layer_cols <- c(sprintf("layer_%02d", 1:28))
+layer_cols <- c(sprintf("layer_%02d_mahalanobis", 1:28))
+layer_cols <- c(sprintf("layer_%02d_diffmeans", 1:28))
+layer_cols_probe <- c(sprintf("layer_%02d_linear_probe", 1:28))
 
 df_long <- df %>%
   select(label, all_of(layer_cols)) %>%
@@ -363,6 +367,9 @@ prop.table(
 layer_data <- df %>%
   select(starts_with("layer_"))
 
+layer_data <- df %>%
+  select(all_of(layer_cols))
+
 model_layers <- Mclust(layer_data, G = 1:15)
 summary(model_layers)
 
@@ -392,6 +399,25 @@ cluster_means_long <- cluster_means %>%
   mutate(
     layer = as.numeric(sub("layer_", "", layer_name))
   )
+
+
+cluster_means <- df_cluster %>%
+  group_by(cluster) %>%
+  summarise(
+    across(all_of(layer_cols), ~ mean(.x, na.rm = TRUE)),
+    .groups = "drop"
+  )
+
+cluster_means_long <- cluster_means %>%
+  pivot_longer(
+    cols = all_of(layer_cols),
+    names_to = "layer_name",
+    values_to = "mean_alignment"
+  ) %>%
+  mutate(
+    layer = as.numeric(sub("_diffmeans", "", sub("layer_", "", layer_name)))
+  )
+
 
 ggplot(cluster_means_long,
        aes(x = layer, y = mean_alignment,
@@ -451,6 +477,26 @@ cluster_means_long <- cluster_means %>%
     )
   )
 
+
+cluster_means_long <- cluster_means %>%
+  pivot_longer(
+    cols = all_of(layer_cols),
+    names_to = "layer_name",
+    values_to = "mean_alignment"
+  ) %>%
+  mutate(
+    layer = as.numeric(
+      sub("_diffmeans", "", sub("layer_", "", layer_name))
+    )
+  ) %>%
+  left_join(cluster_composition, by = "cluster") %>%
+  mutate(
+    cluster_type = factor(
+      cluster_type,
+      levels = c("Safe-dominant", "Mixed", "Unsafe-dominant")
+    )
+  )
+
 # 3. Grafico
 ggplot(
   cluster_means_long,
@@ -485,10 +531,10 @@ ggplot(
 # il cluster 10 è composto da 2263 traiettorie
 # grafico delle traiettorie che finiscono nel cluster 10
 
-cluster_10 <- df_cluster %>%
-  filter(cluster == 10)
+cluster_3 <- df_cluster %>%
+  filter(cluster == 3)
 
-cluster_10_long <- cluster_10 %>%
+cluster_3_long <- cluster_3 %>%
   mutate(observation = row_number()) %>%
   pivot_longer(
     cols = starts_with("layer_"),
@@ -496,12 +542,14 @@ cluster_10_long <- cluster_10 %>%
     values_to = "alignment"
   ) %>%
   mutate(
-    layer = as.numeric(sub("layer_", "", layer_name))
+    layer = as.numeric(
+      sub("_diffmeans", "", sub("layer_", "", layer_name))
+    )
   )
 
 # traiettorie del cluster 10
 ggplot(
-  cluster_10_long,
+  cluster_3_long,
   aes(
     x = layer,
     y = alignment,
@@ -609,7 +657,7 @@ ggplot(df_scree, aes(x = PC, y = pve)) +
 pca_data <- data.frame(
   PC1 = pca$x[, 1],
   PC2 = pca$x[, 2],
-  Cluster = factor(model_layers$classification),
+  Cluster = factor(model_layers_25$classification),
   Label = factor(df$label)
 )
 
@@ -629,7 +677,7 @@ ggplot(pca_data, aes(x = PC1, y = PC2, color = Label)) +
 # traiettorie medie nei cluster
 
 trajectory_data <- df %>%
-  mutate(Cluster = factor(model_layers$classification)) %>%
+  mutate(Cluster = factor(model_layers_25$classification)) %>%
   select(Cluster, starts_with("layer_")) %>%
   pivot_longer(
     cols = starts_with("layer_"),
